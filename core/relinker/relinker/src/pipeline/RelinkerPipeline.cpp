@@ -744,11 +744,15 @@ RelinkResult RelinkerPipeline::Relink() {
         entries.push_back(std::move(entry));
     }
 
+    std::vector<VirtualAddress> entryTargets;
+    entryTargets.reserve(entries.size());
+    for (const auto& entry : entries) entryTargets.push_back(entry.TargetOffset);
     for (std::size_t index = 0; index < executableSegments.size(); ++index) {
         const auto& segmentVAddr = std::get<1>(executableSegments[index]);
-        for (auto& entry : entries) {
-            auto segmentSites = callSiteResolver->ResolveCallSites(scanSegments[index], segmentVAddr, entry.TargetOffset, 8, segmentUnwindRanges[index]);
-            entry.CallSites.insert(entry.CallSites.end(), segmentSites.begin(), segmentSites.end());
+        auto segmentSites = callSiteResolver->ResolveCallSitesForTargets(scanSegments[index], segmentVAddr, entryTargets, 8, segmentUnwindRanges[index]);
+        for (std::size_t entryIndex = 0; entryIndex < entries.size(); ++entryIndex) {
+            auto& entry = entries[entryIndex];
+            entry.CallSites.insert(entry.CallSites.end(), segmentSites[entryIndex].begin(), segmentSites[entryIndex].end());
             entry.CallSitesResolved = !entry.CallSites.empty();
         }
     }

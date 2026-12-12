@@ -39,6 +39,26 @@ int main() {
         constexpr std::uint64_t highBase = 0x8000000000000000ULL;
         std::vector<std::uint8_t> highCode{0xFF, 0x15, 0xFA, 0xFF, 0xFF, 0xFF};
         Require(resolver->ResolveCallSites(highCode, highBase + 0x100, highBase + 0x100, 8) == std::vector<std::uint64_t>{highBase + 0x100});
-        std::cout << "12 call-site index cases passed\n";
+        const std::vector<std::uint64_t> batchTargets{0x2000, 0x1000, 0x3000, 0x4000, 0x1004, 0x2000};
+        const auto batch = resolver->ResolveCallSitesForTargets(code, 0x100, batchTargets, 8);
+        Require(batch.size() == batchTargets.size());
+        for (std::size_t index = 0; index < batchTargets.size(); ++index)
+            Require(batch[index] == Relinker::MakeCallSiteResolver()->ResolveCallSites(code, 0x100, batchTargets[index], 8));
+        Require(batch[0] == std::vector<std::uint64_t>{0x100, 0x10C} && batch[1] == std::vector<std::uint64_t>{0x106} && batch[4] == std::vector<std::uint64_t>{0x118} && batch[3].empty());
+        const std::vector<Relinker::CodeRange> unwind{{0, 12}, {12, code.size()}};
+        Require(resolver->ResolveCallSitesForTargets(code, 0x100, batchTargets, 8, unwind) == batch);
+        Require(resolver->ResolveCallSitesForTargets(code, 0x100, {}, 8).empty());
+        const auto empty = resolver->ResolveCallSitesForTargets({}, 0, {0x1000, 0x2000}, 8);
+        Require(empty.size() == 2 && empty[0].empty() && empty[1].empty());
+        rejected = false;
+        try { resolver->ResolveCallSitesForTargets(code, 0x100, {0x1000, std::numeric_limits<std::uint64_t>::max()}, 8); }
+        catch (const std::exception&) { rejected = true; }
+        Require(rejected);
+        Require(resolver->ResolveCallSitesForTargets({}, std::numeric_limits<std::uint64_t>::max(), {0x1000}, 8) == std::vector<std::vector<std::uint64_t>>(1));
+        rejected = false;
+        try { resolver->ResolveCallSitesForTargets(code, std::numeric_limits<std::uint64_t>::max(), {0x1000}, 8); }
+        catch (const std::exception&) { rejected = true; }
+        Require(rejected);
+        std::cout << "21 call-site index cases passed\n";
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }
