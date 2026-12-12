@@ -96,6 +96,32 @@ void alignmentBounds() {
     requireThrows<std::invalid_argument>([] { Io::AlignUp(TValue{1}, TValue{0}); }, "AlignUp accepted zero alignment");
 }
 
+template<typename TValue, typename TAppend>
+void appendBytes(const TAppend& append, const std::string& name) {
+    for (const auto value : {static_cast<TValue>(0x8877665544332211ull), static_cast<TValue>(0), static_cast<TValue>(~std::uint64_t{0})}) {
+        Bytes expected{0xAA, 0xBB};
+        expected.resize(2 + 2 * sizeof(TValue));
+        std::memcpy(expected.data() + 2, &value, sizeof(value));
+        std::memcpy(expected.data() + 2 + sizeof(value), &value, sizeof(value));
+        Bytes bytes{0xAA, 0xBB};
+        append(bytes, value);
+        append(bytes, value);
+        require(bytes == expected, name + " did not append the value after the existing bytes");
+        Bytes empty;
+        append(empty, value);
+        require(empty == Bytes(expected.begin() + 2, expected.begin() + 2 + static_cast<std::ptrdiff_t>(sizeof(TValue))), name + " did not append to an empty buffer");
+    }
+}
+
+template<typename TAppend>
+void appendSigned(const TAppend& append, const std::string& name) {
+    Bytes bytes{0x7F};
+    append(bytes, std::int64_t{-2});
+    require(bytes == Bytes({0x7F, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}), name + " changed a negative value");
+    append(bytes, std::numeric_limits<std::int64_t>::min());
+    require(bytes.size() == 17 && bytes[9] == 0 && bytes[16] == 0x80, name + " changed the minimum value");
+}
+
 }
 
 int main() {
@@ -132,6 +158,20 @@ int main() {
         writeBounds<std::uint16_t>(Io::WriteU16, "WriteU16");
         writeBounds<std::uint32_t>(Io::WriteU32, "WriteU32");
         writeBounds<std::uint64_t>(Io::WriteU64, "WriteU64");
+        appendBytes<std::uint8_t>([&](Bytes& bytes, std::uint8_t value) { writer.AppendU8(bytes, value); }, "ByteWriter::AppendU8");
+        appendBytes<std::uint16_t>([&](Bytes& bytes, std::uint16_t value) { writer.AppendU16(bytes, value); }, "ByteWriter::AppendU16");
+        appendBytes<std::uint32_t>([&](Bytes& bytes, std::uint32_t value) { writer.AppendU32(bytes, value); }, "ByteWriter::AppendU32");
+        appendBytes<std::uint64_t>([&](Bytes& bytes, std::uint64_t value) { writer.AppendU64(bytes, value); }, "ByteWriter::AppendU64");
+        appendSigned([&](Bytes& bytes, std::int64_t value) { writer.AppendI64(bytes, value); }, "ByteWriter::AppendI64");
+        appendBytes<std::uint8_t>(Io::AppendU8, "AppendU8");
+        appendBytes<std::uint16_t>(Io::AppendU16, "AppendU16");
+        appendBytes<std::uint32_t>(Io::AppendU32, "AppendU32");
+        appendBytes<std::uint64_t>(Io::AppendU64, "AppendU64");
+        appendSigned(Io::AppendI64, "AppendI64");
+        Bytes text{0x01};
+        Io::AppendString(text, "abc");
+        Io::AppendString(text, "");
+        require(text == Bytes({0x01, 'a', 'b', 'c', 0, 0}), "AppendString did not append the characters and a terminator");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
