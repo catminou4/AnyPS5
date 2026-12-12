@@ -156,9 +156,69 @@ void execution() {
     }
 }
 
+void stackPointerExecution() {
+    constexpr std::array<std::uint64_t, 3> values{0x0102030405060708ull, 0xFEDCBA9876543210ull, 0x00000000000080FFull};
+    const Bytes nop{0x90};
+    const Execution baseline(nop, 0, false, [](Codegen::StubBodyBuilder& body, const Bytes& relocated) { body.Raw(relocated); });
+    const auto run = [](const Execution& execution, State& state) { execution.Run(state); };
+    auto probe = LoweringExecution::InitialState();
+    run(baseline, probe);
+    const auto siteStack = probe.Output[4];
+    for (const bool store : {false, true}) {
+        for (const auto width : kWidths) {
+            for (const Bytes tail : {Bytes{0x06}, Bytes{0x46, 0x10}, Bytes{0x84, 0x24, 0x40, 0, 0, 0}, Bytes{0x04, 0xCA}, Bytes{0x85, 0x10, 0, 0, 0}, Bytes{0x05, 0, 0, 0, 0}}) {
+                const auto stackMemory = tail[0] == 0x84;
+                if (store && stackMemory) continue;
+                for (const auto initial : values) {
+                    const auto bytes = site(store, width, 4, tail);
+                    const auto operands = *Codegen::DecodeMovbe(bytes.data(), bytes.size());
+                    require(operands.Register == 4 && operands.Width == width && operands.Store == store, "MOVBE decoding lost the stack pointer operand");
+                    Execution execution(bytes, initial, operands.Memory.RipRelative, [](Codegen::StubBodyBuilder& body, const Bytes& relocated) {
+                        Codegen::EmitMovbe(body, *Codegen::DecodeMovbe(relocated.data(), relocated.size()));
+                    });
+                    auto state = LoweringExecution::InitialState();
+                    state.Input[6] = reinterpret_cast<std::uint64_t>(execution.Memory()) - (tail[0] == 0x46 ? 16 : 0);
+                    state.Input[2] = reinterpret_cast<std::uint64_t>(execution.Memory()) - 3 * 8;
+                    state.Input[1] = 3;
+                    state.Input[5] = reinterpret_cast<std::uint64_t>(execution.Memory()) - 16;
+                    state.Output[0] = initial;
+                    for (const auto flags : {LoweringExecution::kBaseFlags | LoweringExecution::kFlagMask, LoweringExecution::kBaseFlags}) {
+                        state.InputFlags = flags;
+                        if (!stackMemory) std::memcpy(const_cast<void*>(execution.Memory()), &initial, sizeof(initial));
+                        auto trial = state;
+                        run(execution, trial);
+                        const auto describe = std::string(store ? "MOVBE store from rsp " : "MOVBE load into rsp ") + std::to_string(width) + " tail " + std::to_string(tail[0]) + " value " + std::to_string(initial);
+                        for (std::size_t other = 0; other < 16; ++other) {
+                            if (other == 4) continue;
+                            if (trial.Output[other] != trial.Input[other])
+                                throw std::runtime_error(describe + ": register " + std::to_string(other) + " changed");
+                        }
+                        const auto wantedStack = store ? siteStack : merged(width, siteStack, swapped(initial, width));
+                        if (trial.Output[4] != wantedStack)
+                            throw std::runtime_error(describe + ": rsp is " + std::to_string(trial.Output[4]) + ", wanted " + std::to_string(wantedStack));
+                        if ((trial.Flags & (LoweringExecution::kFlagMask | 0x14u)) != (flags & (LoweringExecution::kFlagMask | 0x14u)))
+                            throw std::runtime_error(describe + ": flags changed");
+                        if (store) {
+                            std::uint64_t memory = 0;
+                            std::memcpy(&memory, execution.Memory(), sizeof(memory));
+                            const auto mask = width == 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << width) - 1;
+                            const auto wanted = (initial & ~mask) | swapped(siteStack, width);
+                            if (memory != wanted)
+                                throw std::runtime_error(describe + ": memory is " + std::to_string(memory) + ", wanted " + std::to_string(wanted));
+                        }
+                        for (const auto red : trial.RedZone) require(red == LoweringExecution::kSentinel, "MOVBE with rsp overwrote the caller's red zone");
+                    }
+                }
+            }
+        }
+    }
+}
+
 #else
 
 void execution() { std::cout << "MOVBE execution checks require a Linux/macOS x86-64 build\n"; }
+
+void stackPointerExecution() {}
 
 #endif
 
@@ -169,6 +229,7 @@ int main() {
         decoding();
         matching();
         execution();
+        stackPointerExecution();
         std::cout << "MOVBE lowering checks passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
