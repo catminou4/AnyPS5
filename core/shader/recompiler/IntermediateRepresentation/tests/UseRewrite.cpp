@@ -3,6 +3,7 @@
 #include <bit>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <new>
 #include <random>
@@ -238,6 +239,55 @@ void CheckLargeFanOut() {
     }
 }
 
+void CheckOperandStorage() {
+    Graph graph(64);
+    IrOperands operands;
+    Require(operands.empty() && operands.capacity() == IrOperands::InlineCapacity);
+    for (std::size_t index = 0; index < 40; ++index) {
+        operands.push_back(graph.Value(index));
+        Require(operands.size() == index + 1 && operands.capacity() >= operands.size());
+        for (std::size_t check = 0; check <= index; ++check) Require(operands[check] == graph.Value(check));
+    }
+    Require(operands.front() == graph.Value(0) && operands.back() == graph.Value(39));
+    bool outOfRange = false;
+    try {
+        static_cast<void>(operands.at(40));
+    } catch (const std::out_of_range&) {
+        outOfRange = true;
+    }
+    Require(outOfRange);
+    const std::size_t heapCapacity = operands.capacity();
+    bool tooLarge = false;
+    try {
+        operands.reserve(static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max()) + 1u);
+    } catch (const std::length_error&) {
+        tooLarge = true;
+    }
+    Require(tooLarge && operands.size() == 40 && operands.capacity() == heapCapacity);
+    for (std::size_t index = 0; index < 40; ++index) Require(operands[index] == graph.Value(index));
+    failureAfter = 0;
+    bool caught = false;
+    try {
+        operands.reserve(heapCapacity + 1);
+    } catch (const std::bad_alloc&) {
+        caught = true;
+    }
+    failureAfter = -1;
+    Require(caught && operands.size() == 40 && operands.capacity() == heapCapacity);
+    for (std::size_t index = 0; index < 40; ++index) Require(operands[index] == graph.Value(index));
+    std::vector<IrValue*> replacement{graph.Value(50), nullptr};
+    operands = std::move(replacement);
+    Require(replacement.empty() && operands.size() == 2 && operands.capacity() == IrOperands::InlineCapacity);
+    Require(operands[0] == graph.Value(50) && operands[1] == nullptr);
+    std::vector<IrValue*> wide;
+    for (std::size_t index = 0; index < 9; ++index) wide.push_back(graph.Value(63 - index));
+    operands = std::move(wide);
+    Require(operands.size() == 9 && operands.capacity() == 9);
+    for (std::size_t index = 0; index < 9; ++index) Require(operands[index] == graph.Value(63 - index));
+    operands.clear();
+    Require(operands.empty() && operands.begin() == operands.end() && operands.capacity() == 9);
+}
+
 void CheckDifferentialPrograms() {
     std::mt19937 random(0x4f23a771);
     constexpr std::size_t count = 32;
@@ -280,13 +330,14 @@ int main() {
             {"allocation failure integrity", CheckAllocationFailure},
             {"geometric use-list growth", CheckGeometricGrowth},
             {"large fan-out", CheckLargeFanOut},
+            {"operand storage", CheckOperandStorage},
             {"differential use graphs", CheckDifferentialPrograms}
         };
         for (const auto& [name, test] : cases) {
             current = name;
             test();
         }
-        std::puts("10 IR rewrite suites passed; 2000 differential use graphs and 48000 mutation comparisons");
+        std::puts("11 IR rewrite suites passed; 2000 differential use graphs and 48000 mutation comparisons");
         return 0;
     } catch (const std::exception& error) {
         failureAfter = -1;

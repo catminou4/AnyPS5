@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <memory_resource>
 #include <ranges>
@@ -121,6 +122,7 @@ private:
     [[nodiscard]] IrValue* const* data() const { return allocated > InlineCapacity ? heap : local; }
     [[nodiscard]] IrValue** data() { return allocated > InlineCapacity ? heap : local; }
     void grow(std::size_t size) {
+        if (size <= count || size > std::numeric_limits<std::uint32_t>::max()) throw std::length_error("IrOperands capacity is out of range");
         auto* grown = new IrValue*[size];
         for (std::uint32_t index = 0; index < count; ++index) grown[index] = data()[index];
         if (allocated > InlineCapacity) delete[] heap;
