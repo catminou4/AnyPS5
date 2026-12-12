@@ -59,58 +59,82 @@ std::optional<RelativeOperand> relativeOperand(const std::vector<std::uint8_t>& 
         return RelativeOperand{cur + 2, addressSize32};
     return std::nullopt;
 }
+
+using CallSiteIndex = std::vector<std::pair<VirtualAddress, FileByteOffset>>;
+
+void checkRanges(const std::vector<std::uint8_t>& textSection, const FileByteOffset textSectionVAddr, const VirtualAddress targetGotOrPltAddress, const ByteCount targetGotOrPltSize) {
+    if (targetGotOrPltSize > std::numeric_limits<VirtualAddress>::max() - targetGotOrPltAddress)
+        throw RelinkerException("Relocation target range exceeds the address space");
+    if (textSection.size() > std::numeric_limits<FileByteOffset>::max() - textSectionVAddr)
+        throw RelinkerException("Text section range exceeds the address space");
+}
+
+CallSiteIndex buildIndex(const std::vector<std::uint8_t>& textSection, const FileByteOffset textSectionVAddr, const std::vector<CodeRange>& unwindRanges) {
+    CallSiteIndex index;
+    auto scanner = Codegen::MakeInstructionScanner({}, unwindRanges);
+    const auto candidateCount = std::count_if(textSection.begin(), textSection.end(), [](std::uint8_t b) {
+        return b == OneByteGrp5Rm || b == OneByteModRmRangeJMax;
+    });
+    constexpr std::size_t MinRipRelativeInstructionBytes = 6;
+    index.reserve(std::min(static_cast<std::size_t>(candidateCount), textSection.size() / MinRipRelativeInstructionBytes));
+    scanner->VisitCodeSection(textSection, 0, textSection.size(), [&](const Codegen::InstructionMatch& m) {
+        const auto operand = relativeOperand(textSection, m);
+        if (!operand || operand->DisplacementOffset + 4 > textSection.size()) return;
+        std::int32_t disp = readDisp32(textSection, operand->DisplacementOffset);
+        VirtualAddress instrEnd = textSectionVAddr + m.Offset + static_cast<VirtualAddress>(m.Length);
+        if (disp < 0 && instrEnd < static_cast<VirtualAddress>(-static_cast<std::int64_t>(disp))) return;
+        if (disp > 0 && static_cast<VirtualAddress>(disp) > std::numeric_limits<VirtualAddress>::max() - instrEnd) return;
+        VirtualAddress target = instrEnd + static_cast<VirtualAddress>(static_cast<std::int64_t>(disp));
+        if (operand->AddressSize32) target = static_cast<std::uint32_t>(target);
+        index.emplace_back(target, m.Offset);
+    });
+    std::sort(index.begin(), index.end());
+    return index;
+}
+
+std::vector<FileByteOffset> sitesInRange(const CallSiteIndex& index, const FileByteOffset textSectionVAddr, const VirtualAddress targetGotOrPltAddress, const ByteCount targetGotOrPltSize) {
+    const auto findTarget = [&](VirtualAddress target) {
+        return std::lower_bound(index.begin(), index.end(), std::pair<VirtualAddress, FileByteOffset>{target, 0});
+    };
+    std::vector<FileByteOffset> sites;
+    const auto upper = findTarget(targetGotOrPltAddress + targetGotOrPltSize);
+    for (auto it = findTarget(targetGotOrPltAddress); it != upper; ++it)
+        sites.push_back(textSectionVAddr + it->second);
+    return sites;
+}
 }
 
 class CallSiteResolver : public ICallSiteResolver {
 public:
     std::vector<FileByteOffset> ResolveCallSites(const std::vector<std::uint8_t>& textSection, FileByteOffset textSectionVAddr, VirtualAddress targetGotOrPltAddress, ByteCount targetGotOrPltSize, const std::vector<CodeRange>& unwindRanges) override;
+    std::vector<std::vector<FileByteOffset>> ResolveCallSitesForTargets(const std::vector<std::uint8_t>& textSection, FileByteOffset textSectionVAddr, const std::vector<VirtualAddress>& targetGotOrPltAddresses, ByteCount targetGotOrPltSize, const std::vector<CodeRange>& unwindRanges) override;
 private:
     const std::vector<std::uint8_t>* _cachedTextPtr = nullptr;
-    std::vector<std::pair<VirtualAddress, FileByteOffset>> _cachedTargetToInstr;
+    CallSiteIndex _cachedTargetToInstr;
     FileByteOffset _cachedTextVAddr = 0;
     std::vector<CodeRange> _cachedUnwindRanges;
 };
 
 std::vector<FileByteOffset> CallSiteResolver::ResolveCallSites(const std::vector<std::uint8_t>& textSection, const FileByteOffset textSectionVAddr, const VirtualAddress targetGotOrPltAddress, const ByteCount targetGotOrPltSize, const std::vector<CodeRange>& unwindRanges) {
-    if (targetGotOrPltSize > std::numeric_limits<VirtualAddress>::max() - targetGotOrPltAddress)
-        throw RelinkerException("Relocation target range exceeds the address space");
-    if (textSection.size() > std::numeric_limits<FileByteOffset>::max() - textSectionVAddr)
-        throw RelinkerException("Text section range exceeds the address space");
+    checkRanges(textSection, textSectionVAddr, targetGotOrPltAddress, targetGotOrPltSize);
     if (textSection.empty()) return {};
     if (_cachedTextPtr != &textSection || _cachedTextVAddr != textSectionVAddr || _cachedUnwindRanges != unwindRanges) {
-        auto scanner = Codegen::MakeInstructionScanner({}, unwindRanges);
-        _cachedTargetToInstr.clear();
-        const auto candidateCount = std::count_if(textSection.begin(), textSection.end(), [](std::uint8_t b) {
-            return b == OneByteGrp5Rm || b == OneByteModRmRangeJMax;
-        });
-        constexpr std::size_t MinRipRelativeInstructionBytes = 6;
-        _cachedTargetToInstr.reserve(std::min(static_cast<std::size_t>(candidateCount), textSection.size() / MinRipRelativeInstructionBytes));
-        scanner->VisitCodeSection(textSection, 0, textSection.size(), [&](const Codegen::InstructionMatch& m) {
-            const auto operand = relativeOperand(textSection, m);
-            if (!operand || operand->DisplacementOffset + 4 > textSection.size()) return;
-            std::int32_t disp = readDisp32(textSection, operand->DisplacementOffset);
-            VirtualAddress instrEnd = textSectionVAddr + m.Offset + static_cast<VirtualAddress>(m.Length);
-            if (disp < 0 && instrEnd < static_cast<VirtualAddress>(-static_cast<std::int64_t>(disp))) return;
-            if (disp > 0 && static_cast<VirtualAddress>(disp) > std::numeric_limits<VirtualAddress>::max() - instrEnd) return;
-            VirtualAddress target = instrEnd + static_cast<VirtualAddress>(static_cast<std::int64_t>(disp));
-            if (operand->AddressSize32) target = static_cast<std::uint32_t>(target);
-            _cachedTargetToInstr.emplace_back(target, m.Offset);
-        });
-        std::sort(_cachedTargetToInstr.begin(), _cachedTargetToInstr.end());
+        _cachedTargetToInstr = buildIndex(textSection, textSectionVAddr, unwindRanges);
         _cachedTextPtr = &textSection;
         _cachedTextVAddr = textSectionVAddr;
         _cachedUnwindRanges = unwindRanges;
     }
+    return sitesInRange(_cachedTargetToInstr, textSectionVAddr, targetGotOrPltAddress, targetGotOrPltSize);
+}
 
-    std::vector<FileByteOffset> sites;
-    const auto findTarget = [&](VirtualAddress target) {
-        return std::lower_bound(_cachedTargetToInstr.begin(), _cachedTargetToInstr.end(),
-            std::pair<VirtualAddress, FileByteOffset>{target, 0});
-    };
-    auto lower = findTarget(targetGotOrPltAddress);
-    auto upper = findTarget(targetGotOrPltAddress + targetGotOrPltSize);
-    for (auto it = lower; it != upper; ++it)
-        sites.push_back(textSectionVAddr + it->second);
+std::vector<std::vector<FileByteOffset>> CallSiteResolver::ResolveCallSitesForTargets(const std::vector<std::uint8_t>& textSection, const FileByteOffset textSectionVAddr, const std::vector<VirtualAddress>& targetGotOrPltAddresses, const ByteCount targetGotOrPltSize, const std::vector<CodeRange>& unwindRanges) {
+    for (const auto target : targetGotOrPltAddresses)
+        checkRanges(textSection, textSectionVAddr, target, targetGotOrPltSize);
+    std::vector<std::vector<FileByteOffset>> sites(targetGotOrPltAddresses.size());
+    if (textSection.empty() || targetGotOrPltAddresses.empty()) return sites;
+    const auto index = buildIndex(textSection, textSectionVAddr, unwindRanges);
+    for (std::size_t target = 0; target < targetGotOrPltAddresses.size(); ++target)
+        sites[target] = sitesInRange(index, textSectionVAddr, targetGotOrPltAddresses[target], targetGotOrPltSize);
     return sites;
 }
 

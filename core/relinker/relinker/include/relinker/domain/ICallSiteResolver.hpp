@@ -17,6 +17,14 @@ public:
         ByteCount targetGotOrPltSize,
         const std::vector<CodeRange>& unwindRanges = {}
     ) = 0;
+
+    virtual std::vector<std::vector<FileByteOffset>> ResolveCallSitesForTargets(
+        const std::vector<std::uint8_t>& textSection,
+        FileByteOffset textSectionVAddr,
+        const std::vector<VirtualAddress>& targetGotOrPltAddresses,
+        ByteCount targetGotOrPltSize,
+        const std::vector<CodeRange>& unwindRanges = {}
+    ) = 0;
 };
 
 }
